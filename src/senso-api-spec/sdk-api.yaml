@@ -5055,7 +5055,9 @@ paths:
         websites: when there are more candidates than places left, an AI model picks the
         pages most likely to answer what people most often ask about a business like
         yours — what you offer, pricing, who it is for, how it works, and common
-        questions — and skips blog posts and near-duplicates. The finished run lists
+        questions — and skips blog posts and near-duplicates. When it picks fewer pages
+        than there are places, a keyword ranker fills the rest, so an import reaches
+        `max_pages` whenever your sites have that many pages to choose from. The finished run lists
         every page it picked in `picks`, with why. A brand kit that already has content
         is never overwritten — the import still runs, and reports
         `brand_kit_generated: false` with `brand_kit_skip_reason: already_populated`.
@@ -18604,7 +18606,8 @@ components:
           description: >-
             Why it was picked. `cited`: AI answers in your prompt runs cite it. `llm`: an
             AI model chose it. `heuristic`: a keyword ranker chose it, because every
-            candidate fit, the AI selection failed, or it chose too few.
+            candidate fit, the AI selection failed, or the model chose fewer pages than
+            there were places.
           enum:
             - cited
             - llm
@@ -18691,8 +18694,9 @@ components:
           description: >-
             How the pages after the cited ones were chosen. `all`: there were no more
             candidate pages than places left, so every one was imported. `llm`: an AI
-            model chose the most valuable pages. `heuristic`: the AI selection failed and
-            a keyword ranker chose instead. Absent until page selection has run, and when
+            model chose the most valuable pages, and a keyword ranker filled any places
+            it left. `heuristic`: the AI selection failed and a keyword ranker chose
+            instead. Absent until page selection has run, and when
             cited pages filled every place.
           enum:
             - all
