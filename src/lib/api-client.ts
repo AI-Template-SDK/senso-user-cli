@@ -45,11 +45,34 @@ export class ApiError extends Error {
     public status: number,
     public statusText: string,
     public body: unknown,
+    /**
+     * The response's `Retry-After`, in seconds, when it sent a usable one.
+     * A 429 from an endpoint with a concurrency cap carries it, and a caller
+     * that waits and retries should wait that long rather than guess.
+     */
+    public retryAfterSeconds?: number,
   ) {
     const msg = extractErrorMessage(body, statusText);
     super(msg);
     this.name = "ApiError";
   }
+}
+
+/**
+ * Reads `Retry-After` as seconds: either form the header allows, a number of
+ * seconds or an HTTP date. Anything else, or a date in the past, is undefined
+ * rather than zero, so a caller falls back to its own default.
+ */
+export function parseRetryAfter(
+  value: string | null,
+  now: number = Date.now(),
+): number | undefined {
+  if (value === null) return undefined;
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) return Number(trimmed);
+  const at = Date.parse(trimmed);
+  if (Number.isNaN(at) || at < now) return undefined;
+  return Math.ceil((at - now) / 1000);
 }
 
 function extractErrorMessage(body: unknown, fallback: string): string {
@@ -185,7 +208,12 @@ export async function apiRequest<T = unknown>(opts: RequestOptions): Promise<T> 
       } catch {
         body = text;
       }
-      throw new ApiError(res.status, res.statusText, body);
+      throw new ApiError(
+        res.status,
+        res.statusText,
+        body,
+        parseRetryAfter(res.headers.get("Retry-After")),
+      );
     }
 
     if (res.status === 204) {

@@ -9,6 +9,30 @@ mattered, and what you need to do differently.
 
 ## [Unreleased]
 
+### Added
+
+- **`senso website-import start --max-pages <n> --url <url>`.** An import can
+  now be 1 to 100 pages, the start page included (default 20, as before), and
+  can start from any page on one of the organization's websites instead of the
+  first one on file. A value outside 1–100 exits 2 before any request. The API
+  picks the pages AI answers already cite first, up to half the size, and the
+  finished run lists every page it picked (`picks`, with `source` and
+  `reason`). Needs the API with website import size (senso-api PR 2b).
+
+### Changed
+
+- **`start` waits for a free place instead of failing when Senso is busy.**
+  At most 8 imports run at once across Senso; a trigger past that gets 429
+  with `Retry-After`. `start` now waits that long and tries again, for up to
+  10 minutes, then exits 5 with `error.code: "rate_limited"`. A loop importing
+  many organizations needs no backoff of its own.
+- **`start` waits up to 10 minutes for an import to finish**, up from 3: a
+  100-page import takes two to three minutes.
+- **The finished import reports new, updated and unchanged pages** (`pages_updated`
+  and `pages_unchanged` from the API), and how many pages were picked because AI
+  answers already cite them. The help text now describes website items in a
+  folder per site (`Website/<domain>/`) instead of one `Website` folder.
+
 ## [0.18.7] — 2026-10-21
 
 ### Added
