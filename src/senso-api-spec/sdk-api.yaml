@@ -5038,30 +5038,55 @@ paths:
       tags: [Website Import]
       summary: Import your website
       description: >-
-        Starts an import of your organization's website: it fetches your home page plus
-        up to 19 more of your pages, ingests each one into your knowledge base as a
-        document under a folder named `Website`, and generates a brand kit from what it
-        read if your organization does not have one yet. Pages are chosen from the ones
-        your home page links to and the ones in your sitemap: when there are more than 19,
-        an AI model picks the pages most likely to answer what people most often ask about
-        a business like yours — what you offer, pricing, who it is for, how it works, and
-        common questions — and skips blog posts and near-duplicates. A brand kit that already has
-        content is never overwritten — the import still runs, and reports
+        Starts an import of your organization's website: it fetches up to `max_pages`
+        pages of your own sites (default 20, at most 100, counting the page it starts
+        from), stores each one in your knowledge base as a website item (a document tied
+        to its URL, in a folder named for its host inside the `Website` folder, such as
+        `Website/example.com/`), and generates a brand kit from what it read if your
+        organization does not have one yet. Only pages on your own sites are imported,
+        and a page's query string is dropped. Importing again updates the pages: a page
+        whose text changed gets a new version of its document (`pages_updated`), and an
+        unchanged one is left alone (`pages_unchanged`).
+
+
+        Pages your prompt runs show AI answers citing over the last 90 days come first,
+        most cited first, up to half of `max_pages`. The rest are chosen from the pages
+        the start page links to, the start page's sitemap, and a map of each of your
+        websites: when there are more candidates than places left, an AI model picks the
+        pages most likely to answer what people most often ask about a business like
+        yours — what you offer, pricing, who it is for, how it works, and common
+        questions — and skips blog posts and near-duplicates. When it picks fewer pages
+        than there are places, a keyword ranker fills the rest, so an import reaches
+        `max_pages` whenever your sites have that many pages to choose from. The finished run lists
+        every page it picked in `picks`, with why. A brand kit that already has content
+        is never overwritten — the import still runs, and reports
         `brand_kit_generated: false` with `brand_kit_skip_reason: already_populated`.
 
 
-        The site imported is the website on file for your organization, not a value you
-        pass — this request takes no body. When several websites are on file, the most
-        recently added one is used; see `GET /org/me` for the current list and
-        `PUT /org/me` to change it. With no usable website on file the call returns `422`.
+        The import starts from `url` when you send one: any page on one of your
+        websites, or on a subdomain of one. Otherwise it starts from the website on file
+        for your organization; when several are on file, the most recently added one is
+        used. See `GET /org/me` for the current list and `PUT /org/me` to change it. The
+        body is optional: an empty one imports 20 pages from the website on file.
 
 
         Returns immediately with a run to poll — the import itself continues in the
-        background and typically finishes within a minute. Only one import can be in
-        flight per organization: triggering while one is running returns `409` carrying
-        that run, so a duplicate call becomes "poll this one" rather than an error.
-        Requires the GEO product.
+        background. A 20-page import typically finishes within a minute, a 100-page one
+        in two to three. Only one import can be in flight per organization: triggering
+        while one is running returns `409` carrying that run, so a duplicate call becomes
+        "poll this one" rather than an error. At most 8 imports run at once across
+        Senso: one more returns `429` with a `Retry-After` header, so wait that many
+        seconds and trigger again. Requires the GEO product.
       operationId: orgTriggerWebsiteImport
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebsiteImportRequest'
+            example:
+              max_pages: 100
+              url: https://www.example.com/products
       responses:
         '202':
           description: The import was accepted and is now running. Poll the status endpoint.
@@ -5081,18 +5106,58 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WebsiteImportConflictResponse'
+        '400':
+          description: The body is not JSON of the documented shape.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: >-
-            No usable website is on file for this organization. Set one with
-            `PUT /org/me` and trigger again.
+            The import cannot start. `error_code` says why: `NO_WEBSITE`, no usable
+            website is on file (set one with `PUT /org/me`); `INVALID_MAX_PAGES`,
+            `max_pages` is outside 1 to 100; `INVALID_URL`, `url` is not an http or
+            https address; `URL_NOT_OWN_SITE`, `url` is not on one of your websites (the
+            message lists them).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebsiteImportErrorResponse'
+              examples:
+                noWebsite:
+                  value:
+                    status: 422
+                    message: No website on file for this organization
+                    error_code: NO_WEBSITE
+                maxPages:
+                  value:
+                    status: 422
+                    message: max_pages must be between 1 and 100
+                    error_code: INVALID_MAX_PAGES
+                notOwnSite:
+                  value:
+                    status: 422
+                    message: "url must be on one of the organization's websites: example.com, docs.example.com"
+                    error_code: URL_NOT_OWN_SITE
+        '429':
+          description: >-
+            Senso is already running as many imports as it allows (8 at once, across
+            every organization). Wait the `Retry-After` seconds and trigger again.
+          headers:
+            Retry-After:
+              description: Seconds to wait before triggering again.
+              schema:
+                type: integer
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/WebsiteImportErrorResponse'
               example:
-                status: 422
-                message: No website on file for this organization
-                error_code: NO_WEBSITE
+                status: 429
+                message: >-
+                  Too many website imports are running: at most 8 website imports run
+                  at once; retry in 30 seconds
+                error_code: TOO_MANY_IMPORTS
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
@@ -18504,6 +18569,54 @@ components:
       properties:
         guidelines:
           $ref: '#/components/schemas/BrandKitGuidelines'
+    WebsiteImportRequest:
+      type: object
+      description: >-
+        The optional body of a website import. Leave either field out, or send no body,
+        to import 20 pages from the website on file.
+      additionalProperties: false
+      properties:
+        max_pages:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+          description: How many pages to import, counting the page the import starts from.
+        url:
+          type: string
+          format: uri
+          description: >-
+            The page to start from: any page on one of your organization's websites, or
+            on a subdomain of one. Its query string is dropped. Default: the website on
+            file.
+    WebsiteImportPick:
+      type: object
+      description: One page an import chose beyond the page it started from.
+      additionalProperties: false
+      required:
+        - url
+        - source
+        - reason
+      properties:
+        url:
+          type: string
+          description: The page, as it is stored (query string dropped).
+        source:
+          type: string
+          description: >-
+            Why it was picked. `cited`: AI answers in your prompt runs cite it. `llm`: an
+            AI model chose it. `heuristic`: a keyword ranker chose it, because every
+            candidate fit, the AI selection failed, or the model chose fewer pages than
+            there were places.
+          enum:
+            - cited
+            - llm
+            - heuristic
+        reason:
+          type: string
+          description: >-
+            A short reason, such as `cited 412 times in AI answers in the last 90 days`
+            or the question the page answers.
     WebsiteImportRunResponse:
       type: object
       description: >-
@@ -18534,18 +18647,42 @@ components:
             - failed
         source_url:
           type: string
-          description: The website this import read, resolved from your organization's website on file.
+          description: >-
+            The page this import started from: the `url` you sent, or your
+            organization's website on file.
+        max_pages:
+          type: integer
+          description: >-
+            The size this import was asked for, counting the start page. Absent on imports
+            from before the size could be chosen; those imported up to 20 pages.
+        picks:
+          type: array
+          description: >-
+            The pages chosen beyond the start page, in order, once the import has picked
+            them. A pick that could not be fetched is still listed; `pages_fetched`
+            counts the ones that were.
+          items:
+            $ref: '#/components/schemas/WebsiteImportPick'
         pages_fetched:
           type: integer
-          description: Pages successfully read from the site, including the home page. `0` until the fetch stage finishes.
+          description: Pages successfully read from the site, including the start page. `0` until the fetch stage finishes.
         pages_ingested:
           type: integer
           description: >-
-            Pages written into the knowledge base as new documents. Lower than
-            `pages_fetched` when a page's content was already in the knowledge base
-            unchanged — the normal case when re-importing the same site — or when an
-            individual page could not be stored. The import only fails outright if no
-            page at all could be stored.
+            Pages this import wrote: new pages plus pages that got a new version. Lower
+            than `pages_fetched` when pages were unchanged — the normal case when
+            re-importing the same site — or when an individual page could not be stored.
+            The import only fails outright if no page at all could be stored.
+        pages_updated:
+          type: integer
+          description: >-
+            Pages you already had whose text changed, so their document got a new
+            version. Absent on imports from before it was counted.
+        pages_unchanged:
+          type: integer
+          description: >-
+            Pages you already had whose text was the same, left as they were. Absent on
+            imports from before it was counted.
         brand_kit_generated:
           type: boolean
           description: >-
@@ -18555,10 +18692,12 @@ components:
         selection_method:
           type: string
           description: >-
-            How the pages beyond the home page were chosen. `all`: the site had 19 or
-            fewer candidate pages, so every one was imported. `llm`: an AI model chose the
-            most valuable pages. `heuristic`: the AI selection failed and a keyword ranker
-            chose instead. Absent until page selection has run.
+            How the pages after the cited ones were chosen. `all`: there were no more
+            candidate pages than places left, so every one was imported. `llm`: an AI
+            model chose the most valuable pages, and a keyword ranker filled any places
+            it left. `heuristic`: the AI selection failed and a keyword ranker chose
+            instead. Absent until page selection has run, and when
+            cited pages filled every place.
           enum:
             - all
             - llm
@@ -18566,14 +18705,16 @@ components:
         candidates_found:
           type: integer
           description: >-
-            Candidate pages found across your home page's links and your sitemap, after
-            excluding login, legal, cart, asset and translated pages. Absent until page
-            selection has run.
+            Candidate pages found across the start page's links, its sitemap and the maps
+            of your websites, after excluding login, legal, cart, asset and translated
+            pages and the cited picks. Absent until page selection has run.
         candidates_considered:
           type: integer
           description: >-
             How many candidates the selector considered, after trimming large sites to at
-            most 5 pages per section and 150 overall. Absent until page selection has run.
+            most `max(5, max_pages / 4)` pages per section and `max(150, 4 × max_pages)`
+            overall: 5 and 150 for 20 pages, 25 and 400 for 100. Absent until page
+            selection has run.
         sitemap_found:
           type: boolean
           description: Whether a sitemap was found and read. Absent until page selection has run.
@@ -18680,7 +18821,10 @@ components:
           type: string
         error_code:
           type: string
-          description: The stable reason code. See `error_code` on a run for the full set.
+          description: >-
+            The stable reason code. A trigger can be refused with `NO_WEBSITE`,
+            `INVALID_MAX_PAGES`, `INVALID_URL`, `URL_NOT_OWN_SITE` (422) or
+            `TOO_MANY_IMPORTS` (429); see `error_code` on a run for how a run fails.
     ContentTypeConfigInput:
       type: object
       description: >-

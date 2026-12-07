@@ -3,8 +3,12 @@
  *
  * One call seeds the knowledge base from the organization's own public site and
  * drafts a brand kit if there is not one yet. The site is the one on file at
- * `GET /org/me`; nothing about it is passed here, which is why `start` takes no
- * arguments at all.
+ * `GET /org/me`; `--url` may start from another page on one of its websites,
+ * and `--max-pages` sets the size (1 to 100, default 20).
+ *
+ * Senso runs at most 8 imports at once. A trigger past that gets 429 with
+ * `Retry-After`, and `start` waits that long and tries again: an agent
+ * importing many organizations in a loop is the case that hits it.
  *
  * The asynchronous shape is the same one `generate sample` uses: the trigger
  * returns a run, the command polls to completion by default, and `--no-wait`
@@ -12,7 +16,8 @@
  */
 
 import { Command } from "commander";
-import { apiRequest } from "../lib/api-client.js";
+import { ApiError, apiRequest } from "../lib/api-client.js";
+import { parseIntFlag } from "../lib/enum-arg.js";
 import { CliError, EXIT } from "../lib/errors.js";
 import { emit } from "../lib/output.js";
 import { runAction } from "../lib/run-action.js";
@@ -20,14 +25,35 @@ import { spinner } from "../lib/progress.js";
 import * as log from "../utils/logger.js";
 
 const POLL_INTERVAL_MS = 2_000;
-const IMPORT_TIMEOUT_MS = 180_000;
+/**
+ * How long `start` waits for an import to finish. A 100-page import takes two
+ * to three minutes; the server gives up on a run after a little over nine.
+ */
+const IMPORT_TIMEOUT_MS = 600_000;
+/** How long `start` keeps retrying while Senso is at its limit of imports. */
+const SLOT_WAIT_MS = 600_000;
+/** The wait when a 429 names none, and the longest wait a 429 may ask for. */
+const DEFAULT_RETRY_AFTER_S = 30;
+const MAX_RETRY_AFTER_S = 120;
+/** The size range the API accepts. Checked here so a typo exits 2. */
+const MAX_PAGES = 100;
+
+interface WebsiteImportPick {
+  url: string;
+  source: "cited" | "llm" | "heuristic";
+  reason: string;
+}
 
 interface WebsiteImportRun {
   run_id: string;
   status: string;
   source_url: string;
+  max_pages?: number;
+  picks?: WebsiteImportPick[];
   pages_fetched: number;
   pages_ingested: number;
+  pages_updated?: number;
+  pages_unchanged?: number;
   brand_kit_generated: boolean;
   brand_kit_skip_reason?: string;
   selection_method?: "all" | "llm" | "heuristic";
@@ -50,6 +76,7 @@ const RUN_COLUMNS = [
   "run_id",
   "status",
   "source_url",
+  "max_pages",
   "pages_fetched",
   "pages_ingested",
   "brand_kit_generated",
@@ -65,6 +92,55 @@ function getStatus(ctx: { apiKey?: string; baseUrl?: string }): Promise<WebsiteI
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+interface StartBody {
+  max_pages?: number;
+  url?: string;
+}
+
+/**
+ * Triggers the import, waiting for a free place while Senso is at its limit
+ * of imports running at once (429). Each wait is the `Retry-After` the API
+ * sent, so a loop over many organizations paces itself to the server.
+ */
+async function triggerImport(
+  ctx: { apiKey?: string; baseUrl?: string; quiet: boolean },
+  body: StartBody | undefined,
+): Promise<WebsiteImportRun> {
+  const deadline = Date.now() + SLOT_WAIT_MS;
+  for (;;) {
+    try {
+      return await apiRequest<WebsiteImportRun>({
+        method: "POST",
+        path: "/org/website-import",
+        body,
+        apiKey: ctx.apiKey,
+        baseUrl: ctx.baseUrl,
+      });
+    } catch (err) {
+      if (!(err instanceof ApiError) || err.status !== 429) throw err;
+      const waitS = Math.min(err.retryAfterSeconds ?? DEFAULT_RETRY_AFTER_S, MAX_RETRY_AFTER_S);
+      if (Date.now() + waitS * 1000 > deadline) {
+        throw new CliError(
+          "Senso is already running as many website imports as it allows, and none finished in 10 minutes.",
+          EXIT.NETWORK,
+          {
+            code: "rate_limited",
+            status: 429,
+            hint: "Try again later. At most 8 imports run at once across Senso.",
+            cause: err,
+          },
+        );
+      }
+      if (!ctx.quiet) {
+        log.info(
+          `Senso is running as many website imports as it allows; trying again in ${String(waitS)}s.`,
+        );
+      }
+      await sleep(waitS * 1000);
+    }
+  }
 }
 
 /**
@@ -127,6 +203,17 @@ function describeOutcome(run: WebsiteImportRun, quiet: boolean): void {
   log.success(
     `Imported ${String(run.pages_ingested)} of ${String(run.pages_fetched)} page(s) from ${run.source_url}.`,
   );
+  if (run.pages_updated !== undefined && run.pages_unchanged !== undefined) {
+    const created = run.pages_ingested - run.pages_updated;
+    log.info(
+      `${String(created)} new, ${String(run.pages_updated)} updated, ${String(run.pages_unchanged)} unchanged.`,
+    );
+  }
+
+  const cited = run.picks?.filter((p) => p.source === "cited").length ?? 0;
+  if (cited > 0) {
+    log.info(`${String(cited)} page(s) were picked first because AI answers already cite them.`);
+  }
 
   const chosenBy = describeSelection(run);
   if (chosenBy) log.info(chosenBy);
@@ -139,7 +226,7 @@ function describeOutcome(run: WebsiteImportRun, quiet: boolean): void {
     log.info("Brand kit left alone — this organization already has one.");
   }
 
-  if (run.pages_ingested < run.pages_fetched) {
+  if (run.pages_unchanged === undefined && run.pages_ingested < run.pages_fetched) {
     log.info("Pages already in the knowledge base unchanged are fetched but not re-ingested.");
   }
 }
@@ -149,15 +236,14 @@ function describeOutcome(run: WebsiteImportRun, quiet: boolean): void {
  * a run from an API that does not report it.
  */
 function describeSelection(run: WebsiteImportRun): string | undefined {
-  const found = run.candidates_found;
-  const source = run.sitemap_found ? "home page links and sitemap" : "home page links";
+  const found = String(run.candidates_found ?? 0);
   switch (run.selection_method) {
     case "all":
-      return `Took every candidate page (${String(found ?? 0)} found in the ${source}).`;
+      return `Took every other candidate page (${found} found on the site).`;
     case "llm":
-      return `Picked the most informative pages from ${String(found ?? 0)} candidates in the ${source}.`;
+      return `Picked the most informative pages from ${found} candidates found on the site.`;
     case "heuristic":
-      return `Picked pages by URL ranking from ${String(found ?? 0)} candidates in the ${source} (AI selection was unavailable).`;
+      return `Picked pages by URL ranking from ${found} candidates found on the site (AI selection was unavailable).`;
     default:
       return undefined;
   }
@@ -180,81 +266,100 @@ export function registerWebsiteImportCommands(program: Command): void {
   const websiteImport = program
     .command("website-import")
     .description(
-      "Import your organization's website into the knowledge base. Fetches the home page plus up to 19 more of its pages — picked from the home page's links and the sitemap, favouring the ones that answer what people most often ask about the business — ingests each as a document under a folder named 'Website', and drafts a brand kit if the organization does not have one yet.",
+      "Import your organization's website into the knowledge base. Imports up to --max-pages pages, the start page included (default 20, at most 100): first the pages AI answers already cite, then the ones that answer what people most often ask about the business, picked from the site's links, sitemap and site map. Each page becomes a website item in a folder per site (Website/<domain>/); importing again updates the pages whose text changed. Drafts a brand kit if the organization does not have one yet.",
     );
 
   websiteImport
     .command("start")
     .description(
-      "Start a website import and wait for it to finish. The site imported is the one on file for your organization — see 'senso org get' — not a value you pass, so this takes no arguments. Exits 1 if the import finishes in a failed state.",
+      "Start a website import and wait up to 10 minutes for it to finish. It starts from the first website on file for your organization — see 'senso org get' — unless --url names another page on one of its websites. When Senso is already running as many imports as it allows (8 at once), it waits the time the API asks and tries again, for up to 10 minutes, then exits 5. Exits 1 if the import finishes in a failed state.",
+    )
+    .option(
+      "--max-pages <n>",
+      `How many pages to import, the start page included: 1 to ${String(MAX_PAGES)}. Default 20.`,
+    )
+    .option(
+      "--url <url>",
+      "The page to start from. It must be on one of your organization's websites, or a subdomain of one. Default: the first website on file.",
     )
     .option(
       "--no-wait",
       "Return the accepted run immediately instead of polling until the import finishes.",
     )
     .action(
-      runAction(program, async (ctx, cmdOpts: { wait: boolean }) => {
-        let accepted: WebsiteImportRun;
-        try {
-          accepted = await apiRequest<WebsiteImportRun>({
-            method: "POST",
-            path: "/org/website-import",
-            apiKey: ctx.apiKey,
-            baseUrl: ctx.baseUrl,
+      runAction(
+        program,
+        async (ctx, cmdOpts: { wait: boolean; maxPages?: string; url?: string }) => {
+          const maxPages = parseIntFlag("--max-pages", cmdOpts.maxPages, {
+            min: 1,
+            max: MAX_PAGES,
           });
-        } catch (err) {
-          // 409 keeps the CLI's standard mapping to exit 1 rather than being
-          // treated as success, but the generic "Conflict: ..." message does not
-          // say what to do next, and only one import can run per organization.
-          const status = (err as { status?: number }).status;
-          if (status === 409) {
+          const url = cmdOpts.url?.trim();
+          if (cmdOpts.url !== undefined && !url) {
+            throw new CliError("Invalid --url: it is empty.", EXIT.USAGE, { code: "usage" });
+          }
+          const body: StartBody = {
+            ...(maxPages === undefined ? {} : { max_pages: maxPages }),
+            ...(url ? { url } : {}),
+          };
+
+          let accepted: WebsiteImportRun;
+          try {
+            accepted = await triggerImport(ctx, Object.keys(body).length > 0 ? body : undefined);
+          } catch (err) {
+            // 409 keeps the CLI's standard mapping to exit 1 rather than being
+            // treated as success, but the generic "Conflict: ..." message does not
+            // say what to do next, and only one import can run per organization.
+            const status = (err as { status?: number }).status;
+            if (status === 409) {
+              throw new CliError(
+                "A website import is already running for this organization.",
+                EXIT.ERROR,
+                {
+                  code: "conflict",
+                  status: 409,
+                  hint: "Run `senso website-import status` to follow the one in flight.",
+                  cause: err,
+                },
+              );
+            }
+            throw err;
+          }
+
+          if (!cmdOpts.wait) {
+            if (!ctx.quiet) log.success(`Website import ${accepted.run_id} started.`);
+            emit(ctx, accepted, { columns: RUN_COLUMNS });
+            return;
+          }
+
+          const spin = spinner(ctx.quiet);
+          spin.start("Importing website...");
+          let finished: WebsiteImportRun;
+          try {
+            finished = await waitForImport(accepted.run_id, ctx);
+          } catch (err) {
+            // Or the spinner keeps turning over the error, with the cursor hidden.
+            spin.stop("Website import did not finish");
+            throw err;
+          }
+          spin.stop("Website import finished");
+
+          describeOutcome(finished, ctx.quiet);
+
+          // Thrown BEFORE the payload is emitted, so stdout stays empty on a
+          // failure like every other command here. A caller that waited for the
+          // import and got exit 0 should be able to trust that it worked.
+          if (finished.status === "failed") {
             throw new CliError(
-              "A website import is already running for this organization.",
+              `Website import ${finished.run_id} failed${finished.error_code ? ` (${finished.error_code})` : ""}.`,
               EXIT.ERROR,
-              {
-                code: "conflict",
-                status: 409,
-                hint: "Run `senso website-import status` to follow the one in flight.",
-                cause: err,
-              },
+              { hint: "Run `senso website-import status` for the full record." },
             );
           }
-          throw err;
-        }
 
-        if (!cmdOpts.wait) {
-          if (!ctx.quiet) log.success(`Website import ${accepted.run_id} started.`);
-          emit(ctx, accepted, { columns: RUN_COLUMNS });
-          return;
-        }
-
-        const spin = spinner(ctx.quiet);
-        spin.start("Importing website...");
-        let finished: WebsiteImportRun;
-        try {
-          finished = await waitForImport(accepted.run_id, ctx);
-        } catch (err) {
-          // Or the spinner keeps turning over the error, with the cursor hidden.
-          spin.stop("Website import did not finish");
-          throw err;
-        }
-        spin.stop("Website import finished");
-
-        describeOutcome(finished, ctx.quiet);
-
-        // Thrown BEFORE the payload is emitted, so stdout stays empty on a
-        // failure like every other command here. A caller that waited for the
-        // import and got exit 0 should be able to trust that it worked.
-        if (finished.status === "failed") {
-          throw new CliError(
-            `Website import ${finished.run_id} failed${finished.error_code ? ` (${finished.error_code})` : ""}.`,
-            EXIT.ERROR,
-            { hint: "Run `senso website-import status` for the full record." },
-          );
-        }
-
-        emit(ctx, finished, { columns: RUN_COLUMNS });
-      }),
+          emit(ctx, finished, { columns: RUN_COLUMNS });
+        },
+      ),
     );
 
   websiteImport

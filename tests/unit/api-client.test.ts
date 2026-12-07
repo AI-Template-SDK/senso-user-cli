@@ -14,7 +14,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { http, HttpResponse } from "msw";
 import { server, TEST_API_KEY, TEST_BASE_URL } from "../setup.js";
-import { ApiError, apiRequest, formatApiError } from "../../src/lib/api-client.js";
+import { ApiError, apiRequest, formatApiError, parseRetryAfter } from "../../src/lib/api-client.js";
 
 const url = (path: string) => `${TEST_BASE_URL}${path}`;
 const call = <T = unknown>(path: string, extra: Record<string, unknown> = {}) =>
@@ -302,5 +302,35 @@ describe("the abort budget", () => {
     server.use(http.get(url("/org/quick"), () => HttpResponse.json({ ok: true })));
 
     await expect(call("/org/quick")).resolves.toEqual({ ok: true });
+  });
+});
+
+describe("Retry-After", () => {
+  it("is carried on the error as seconds when the API sends one", async () => {
+    server.use(
+      http.post(url("/busy"), () =>
+        HttpResponse.json({ message: "busy" }, { status: 429, headers: { "Retry-After": "30" } }),
+      ),
+    );
+    const err = await call("/busy", { method: "POST" }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).retryAfterSeconds).toBe(30);
+  });
+
+  it("is absent when the API sends none", async () => {
+    server.use(http.get(url("/plain"), () => HttpResponse.json({}, { status: 429 })));
+    const err = (await call("/plain").catch((e: unknown) => e)) as ApiError;
+    expect(err.retryAfterSeconds).toBeUndefined();
+  });
+
+  it("reads both forms the header allows and refuses the rest", () => {
+    const now = Date.parse("2026-12-07T12:00:00Z");
+    expect(parseRetryAfter("0", now)).toBe(0);
+    expect(parseRetryAfter(" 120 ", now)).toBe(120);
+    expect(parseRetryAfter("Mon, 07 Dec 2026 12:00:45 GMT", now)).toBe(45);
+    expect(parseRetryAfter("Mon, 07 Dec 2026 11:59:00 GMT", now)).toBeUndefined();
+    expect(parseRetryAfter("-5", now)).toBeUndefined();
+    expect(parseRetryAfter("soon", now)).toBeUndefined();
+    expect(parseRetryAfter(null, now)).toBeUndefined();
   });
 });

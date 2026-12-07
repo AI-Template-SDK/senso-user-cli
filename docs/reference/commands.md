@@ -454,7 +454,7 @@ senso ingest reprocess [options] <nodeId> <file>
 
 ## senso website-import
 
-Import your organization's website into the knowledge base. Fetches the home page plus up to 19 more of its pages — picked from the home page's links and the sitemap, favouring the ones that answer what people most often ask about the business — ingests each as a document under a folder named 'Website', and drafts a brand kit if the organization does not have one yet.
+Import your organization's website into the knowledge base. Imports up to --max-pages pages, the start page included (default 20, at most 100): first the pages AI answers already cite, then the ones that answer what people most often ask about the business, picked from the site's links, sitemap and site map. Each page becomes a website item in a folder per site (Website/<domain>/); importing again updates the pages whose text changed. Drafts a brand kit if the organization does not have one yet.
 
 ```
 senso website-import [options] [command]
@@ -462,7 +462,7 @@ senso website-import [options] [command]
 
 ### senso website-import start
 
-Start a website import and wait for it to finish. The site imported is the one on file for your organization — see 'senso org get' — not a value you pass, so this takes no arguments. Exits 1 if the import finishes in a failed state.
+Start a website import and wait up to 10 minutes for it to finish. It starts from the first website on file for your organization — see 'senso org get' — unless --url names another page on one of its websites. When Senso is already running as many imports as it allows (8 at once), it waits the time the API asks and tries again, for up to 10 minutes, then exits 5. Exits 1 if the import finishes in a failed state.
 
 ```
 senso website-import start [options]
@@ -470,6 +470,8 @@ senso website-import start [options]
 
 | Option | Description | Default |
 |---|---|---|
+| `--max-pages <n>` | How many pages to import, the start page included: 1 to 100. Default 20. |  |
+| `--url <url>` | The page to start from. It must be on one of your organization's websites, or a subdomain of one. Default: the first website on file. |  |
 | `--no-wait` | Return the accepted run immediately instead of polling until the import finishes. |  |
 
 ### senso website-import status

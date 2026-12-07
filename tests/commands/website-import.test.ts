@@ -18,7 +18,7 @@
  * Failure and conflict branches come first.
  */
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { http, HttpResponse } from "msw";
 import { server } from "../setup.js";
 import { apiUrl, runCli } from "../helpers.js";
@@ -196,5 +196,171 @@ describe("senso website-import status", () => {
     expect(res.stdout).toContain("current");
     expect(res.stdout).toContain("latest_completed");
     expect(res.stdout).toContain("https://acme.example");
+  });
+});
+
+describe("senso website-import start --max-pages and --url", () => {
+  /** Serves the trigger, keeping each request's body (undefined when none). */
+  function captureTrigger(responses: { status: number; body: unknown; headers?: HeadersInit }[]) {
+    const bodies: unknown[] = [];
+    let call = 0;
+    server.use(
+      http.post(apiUrl("/org/website-import"), async ({ request }) => {
+        const text = await request.text();
+        bodies.push(text ? JSON.parse(text) : undefined);
+        const res = responses[Math.min(call, responses.length - 1)];
+        call += 1;
+        if (!res) throw new Error("captureTrigger needs at least one response");
+        return HttpResponse.json(res.body as Record<string, unknown>, {
+          status: res.status,
+          headers: res.headers,
+        });
+      }),
+    );
+    return bodies;
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("sends the size and the start page", async () => {
+    const bodies = captureTrigger([{ status: 202, body: RUN }]);
+
+    const res = await runCli([
+      "website-import",
+      "start",
+      "--max-pages",
+      "100",
+      "--url",
+      "https://docs.acme.example/guides",
+      "--no-wait",
+      "--output",
+      "json",
+    ]);
+
+    expect(res.exitCode).toBe(0);
+    expect(bodies).toEqual([{ max_pages: 100, url: "https://docs.acme.example/guides" }]);
+  });
+
+  it("sends no body without either flag, as before", async () => {
+    const bodies = captureTrigger([{ status: 202, body: RUN }]);
+
+    const res = await runCli(["website-import", "start", "--no-wait"]);
+
+    expect(res.exitCode).toBe(0);
+    expect(bodies).toEqual([undefined]);
+  });
+
+  it.each([["0"], ["101"], ["20.5"], ["lots"]])(
+    "exits 2 on --max-pages %s without calling the API",
+    async (value) => {
+      const bodies = captureTrigger([{ status: 202, body: RUN }]);
+
+      const res = await runCli(["website-import", "start", "--max-pages", value]);
+
+      expect(res.exitCode).toBe(2);
+      expect(res.stderr).toContain("--max-pages");
+      expect(bodies).toEqual([]);
+    },
+  );
+
+  it("exits 2 on an empty --url", async () => {
+    const bodies = captureTrigger([{ status: 202, body: RUN }]);
+
+    const res = await runCli(["website-import", "start", "--url", " "]);
+
+    expect(res.exitCode).toBe(2);
+    expect(bodies).toEqual([]);
+  });
+
+  it("exits 1 with the API's reason when the start page is not one of the organization's sites", async () => {
+    captureTrigger([
+      {
+        status: 422,
+        body: {
+          status: 422,
+          message: "url must be on one of the organization's websites: acme.example",
+          error_code: "URL_NOT_OWN_SITE",
+        },
+      },
+    ]);
+
+    const res = await runCli(["website-import", "start", "--url", "https://shop.example/acme"]);
+
+    expect(res.exitCode).toBe(1);
+    expect(res.stderr).toContain("acme.example");
+    expect(res.stdout).toBe("");
+  });
+
+  it("waits the time a 429 asks for and tries again", async () => {
+    const busy = {
+      status: 429,
+      body: {
+        status: 429,
+        message: "Too many website imports are running",
+        error_code: "TOO_MANY_IMPORTS",
+      },
+      headers: { "Retry-After": "0" },
+    };
+    const bodies = captureTrigger([busy, busy, { status: 202, body: RUN }]);
+
+    const res = await runCli(["website-import", "start", "--max-pages", "100", "--no-wait"]);
+
+    expect(res.exitCode).toBe(0);
+    expect(bodies).toEqual([{ max_pages: 100 }, { max_pages: 100 }, { max_pages: 100 }]);
+    expect(res.stderr).toContain("trying again in 0s");
+    expect(res.stdout).toContain("run-1");
+  });
+
+  it("gives up with exit 5 when no place comes free in time", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    server.use(
+      http.post(apiUrl("/org/website-import"), () => {
+        // Each refusal moves the clock past the 10 minutes the CLI waits.
+        vi.setSystemTime(Date.now() + 11 * 60_000);
+        return HttpResponse.json(
+          { status: 429, message: "busy", error_code: "TOO_MANY_IMPORTS" },
+          { status: 429, headers: { "Retry-After": "30" } },
+        );
+      }),
+    );
+
+    const res = await runCli(["website-import", "start", "--output", "json"]);
+
+    expect(res.exitCode).toBe(5);
+    expect(res.stderr).toContain("rate_limited");
+    expect(res.stdout).toBe("");
+  });
+
+  it("reports new, updated and unchanged pages, and the cited picks", async () => {
+    serveTrigger(RUN);
+    serveStatusSequence([
+      {
+        current: null,
+        latest_completed: {
+          ...DONE,
+          max_pages: 100,
+          pages_fetched: 90,
+          pages_ingested: 30,
+          pages_updated: 12,
+          pages_unchanged: 60,
+          picks: [
+            { url: "https://acme.example/pricing", source: "cited", reason: "cited 40 times" },
+            { url: "https://acme.example/faq", source: "cited", reason: "cited 9 times" },
+            { url: "https://acme.example/about", source: "llm", reason: "what is it" },
+          ],
+        },
+      },
+    ]);
+
+    const res = await runCli(["website-import", "start", "--max-pages", "100"]);
+
+    expect(res.exitCode).toBe(0);
+    expect(res.stderr).toContain("18 new, 12 updated, 60 unchanged.");
+    expect(res.stderr).toContain(
+      "2 page(s) were picked first because AI answers already cite them.",
+    );
+    expect(res.stderr).not.toContain("fetched but not re-ingested");
   });
 });
