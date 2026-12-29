@@ -187,7 +187,7 @@ describe("setup, when an install fails", () => {
   it("installs the rest of the set even after one fails", async () => {
     // Independent installs. Abandoning eight because the first 404'd would
     // turn a transient registry blip into a machine with no skills at all.
-    failing.add("senso-ai/senso-quickstart");
+    failing.add("senso-ai/senso-onboarding");
 
     await runCli(["setup"]);
 
@@ -340,11 +340,11 @@ describe("setup, on a machine that already has the skills", () => {
 
   it("installs only the skill that is behind the registry", async () => {
     everythingCurrent();
-    recorded["senso-ai/senso-quickstart"] = { version: "0.8.2", agents: [...SUPPORTED_AGENTS] };
+    recorded["senso-ai/senso-shared-context"] = { version: "0.4.0", agents: [...SUPPORTED_AGENTS] };
 
     await runCli(["setup"]);
 
-    expect(installedPackages()).toEqual(["senso-ai/senso-quickstart"]);
+    expect(installedPackages()).toEqual(["senso-ai/senso-shared-context"]);
   });
 
   it("installs a current skill again for an agent it is missing from", async () => {
@@ -419,7 +419,7 @@ describe("setup, on the retired evaluate-remediate", () => {
 
   it("deletes nothing else in the skills directories", async () => {
     const kept = [
-      skillDir(".claude/skills/senso-quickstart"),
+      skillDir(".claude/skills/senso-quickstart-notes"),
       skillDir(".claude/skills/someone-elses-skill"),
       skillDir(".agents/skills/senso-evaluate-remediate-notes"),
     ];
@@ -441,6 +441,23 @@ describe("setup, on the retired evaluate-remediate", () => {
     expect(res.stderr).not.toContain("up to date");
   });
 
+  it("removes quickstart and shared-context-setup, which onboarding replaced", async () => {
+    // Both claimed "get me started with Senso". With quickstart still installed,
+    // Claude Code chose it over senso-onboarding 2.0.0.
+    everythingCurrent();
+    recorded["senso-ai/senso-quickstart"] = { version: "0.9.4", agents: ["claude"] };
+    const dir = skillDir(".claude/skills/senso-shared-context-setup");
+
+    const res = await runCli(["setup", "--output", "json"]);
+
+    expect(calls("uninstall").map(({ args }) => args[1])).toEqual(["senso-ai/senso-quickstart"]);
+    expect(existsSync(dir)).toBe(false);
+    expect(res.json<{ removed: string[] }>().removed).toEqual([
+      "quickstart",
+      "shared-context-setup",
+    ]);
+  });
+
   it("uninstalls from the project, and sweeps the project, under --local", async () => {
     recorded[RETIRED] = { version: "0.7.3", agents: ["claude"] };
     const inHome = skillDir(".claude/skills/senso-evaluate-remediate");
@@ -460,10 +477,8 @@ describe("setup, on what it reports", () => {
     expect(res.json()).toEqual({
       installed: [
         "onboarding",
-        "quickstart",
         "verification-loop-setup",
         "verification-loop",
-        "shared-context-setup",
         "shared-context",
         "context-layer",
         "gap-report",

@@ -9,6 +9,19 @@ mattered, and what you need to do differently.
 
 ## [Unreleased]
 
+### Changed
+
+- **`senso setup` installs eight skills, not ten, and removes `quickstart`
+  and `shared-context-setup`.** `senso-onboarding` 2.0.0 is now the first run:
+  it explains Senso, signs this computer in and writes Start Here, which those
+  two skills did. With `quickstart` installed, Claude Code picked it for "get
+  me started with Senso" instead of onboarding. Run `senso setup` once to
+  remove them.
+- **The signed-out hint no longer sends anyone to sign up.** Self sign-up is
+  closed. The hint now points an agent to the `senso-onboarding` skill, says
+  people join by invitation from an admin of their organization, and gives
+  https://geo.senso.ai/waitlist for an organization not on Senso yet.
+
 ### Added
 
 - **`senso website-import start --max-pages <n> --url <url>`.** An import can

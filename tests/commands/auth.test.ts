@@ -328,7 +328,7 @@ describe("whoami, when the API answers", () => {
     expect(res.stderr).toContain("no API key found");
     expect(res.stderr).toContain("senso login");
     // The command agents check sign-in with gives the hint every other command does.
-    expect(res.stderr).toContain("already have a Senso account");
+    expect(res.stderr).toContain("whether they were invited");
   });
 
   it("reports the organization the key belongs to", async () => {

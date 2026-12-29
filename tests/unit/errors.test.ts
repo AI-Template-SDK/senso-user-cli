@@ -76,15 +76,20 @@ describe("the errors every command can raise", () => {
     expect(err.hint).toContain("--api-key");
   });
 
-  it("asks an agent to check for an account before `senso login`, and says where to sign up", () => {
-    // No key on this machine says nothing about whether the person has an account. An agent
-    // that read only "Run `senso login`" ran it for someone who had none.
+  it("asks an agent to check for an invitation before `senso login`, and says where to request access", () => {
+    // No key on this machine says nothing about whether the person was invited. An agent
+    // that read only "Run `senso login`" ran it for someone who had no account.
     const hint = missingApiKeyError().hint ?? "";
 
-    expect(hint.indexOf("Senso account")).toBeGreaterThan(-1);
-    expect(hint.indexOf("Senso account")).toBeLessThan(hint.indexOf("Otherwise run `senso login`"));
-    expect(hint).toContain("https://docs.senso.ai/sign-up");
+    expect(hint.indexOf("invited")).toBeGreaterThan(-1);
+    expect(hint.indexOf("invited")).toBeLessThan(hint.indexOf("Otherwise run `senso login`"));
+    expect(hint).toContain("senso-onboarding");
+    expect(hint).toContain("https://geo.senso.ai/waitlist");
     expect(hint).toContain("https://docs.senso.ai/llms.txt");
+  });
+
+  it("does not send anyone to self sign-up, which is closed", () => {
+    expect(missingApiKeyError().hint).not.toContain("sign-up");
   });
 
   it("treats malformed --data as a usage error and shows the quoting", () => {
