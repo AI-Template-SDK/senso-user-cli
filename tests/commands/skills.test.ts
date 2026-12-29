@@ -104,7 +104,7 @@ function argv(n = 0): string[] {
   return invocations()[n]?.args ?? [];
 }
 
-const SKILL_COUNT = 10;
+const SKILL_COUNT = 8;
 
 beforeEach(() => {
   child.state.calls = [];
@@ -133,8 +133,8 @@ describe("skills list-available, which answers for itself", () => {
     const listed = res.json<{ package: string; shortName: string; kind: string }[]>();
     expect(listed).toHaveLength(SKILL_COUNT);
     expect(listed).toContainEqual({
-      shortName: "quickstart",
-      package: "senso-ai/senso-quickstart",
+      shortName: "onboarding",
+      package: "senso-ai/senso-onboarding",
       kind: "flow",
     });
     expect(listed).toContainEqual({
@@ -145,17 +145,19 @@ describe("skills list-available, which answers for itself", () => {
     expect(res.stderr).toBe("");
   });
 
-  it("does not offer the retired evaluate-remediate", async () => {
+  it("does not offer the retired skills", async () => {
     const res = await runCli(["skills", "list-available", "--output", "json"]);
 
     const names = res.json<{ shortName: string }[]>().map((s) => s.shortName);
     expect(names).not.toContain("evaluate-remediate");
+    expect(names).not.toContain("quickstart");
+    expect(names).not.toContain("shared-context-setup");
   });
 
   it("renders the short names and the install hint in plain", async () => {
     const res = await runCli(["skills", "list-available"]);
 
-    expect(res.stdout).toContain("quickstart");
+    expect(res.stdout).toContain("onboarding");
     expect(res.stdout).toContain("senso-ai/senso-publish");
     expect(res.stdout).toContain("senso skills install --all");
     expect(res.stdout).toContain("senso setup");
@@ -194,7 +196,7 @@ describe("skills install, on the argv", () => {
 
     expect(res.exitCode).toBe(0);
     expect(invocations()).toHaveLength(SKILL_COUNT);
-    expect(invocations().map(({ args }) => args[1])).toContain("senso-ai/senso-quickstart");
+    expect(invocations().map(({ args }) => args[1])).toContain("senso-ai/senso-onboarding");
   });
 
   it("targets every agent with --all when none was named", async () => {

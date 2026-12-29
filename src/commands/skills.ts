@@ -55,20 +55,18 @@ export interface OfficialSkill {
 
 // Mirrors the skills published from the senso-skills repository, so
 // tests/policy/repo-rules.test.ts compares it against a fixture: it drifted
-// once already. senso-onboarding is the exception that proves it — its 1.x was
-// a hackathon skill shipped from senso-contextos and never listed here; 2.0.0
-// is the first run, published from senso-skills with the rest, and
-// docs.senso.ai tells an agent to run `senso setup` and use it.
+// once already. senso-onboarding is the exception: it is published from
+// senso-contextos, not senso-skills. Its 1.x was a hackathon skill; 2.0.0 is
+// the first run, and docs.senso.ai tells an agent to run `senso setup` and
+// use it.
 //
-// ONE SET, NOT A MENU. The ten cross-reference each other by heading, so a
+// ONE SET, NOT A MENU. The eight cross-reference each other by heading, so a
 // partial install is broken by construction; `--all` and `setup` always mean
-// all ten. Ordered as a first run uses them, flows before modules.
+// all eight. Ordered as a first run uses them, flows before modules.
 export const OFFICIAL_SKILLS: readonly OfficialSkill[] = [
   { package: "senso-ai/senso-onboarding", kind: "flow" },
-  { package: "senso-ai/senso-quickstart", kind: "flow" },
   { package: "senso-ai/senso-verification-loop-setup", kind: "flow" },
   { package: "senso-ai/senso-verification-loop", kind: "flow" },
-  { package: "senso-ai/senso-shared-context-setup", kind: "flow" },
   { package: "senso-ai/senso-shared-context", kind: "flow" },
   { package: "senso-ai/senso-context-layer", kind: "module" },
   { package: "senso-ai/senso-gap-report", kind: "module" },
@@ -84,8 +82,12 @@ export const SENSO_SKILLS = OFFICIAL_SKILLS.map((s) => s.package);
 // rather than leave a skill whose only content is "this skill is gone".
 //
 // evaluate-remediate split three ways: verification-loop-setup,
-// verification-loop and gap-report.
-export const RETIRED_SKILLS = ["evaluate-remediate"].map((n) => `${SENSO_NAMESPACE}senso-${n}`);
+// verification-loop and gap-report. quickstart and shared-context-setup moved
+// into senso-onboarding 2.0.0: both claimed "get me started with Senso", and
+// with quickstart installed Claude Code chose it over onboarding.
+export const RETIRED_SKILLS = ["evaluate-remediate", "quickstart", "shared-context-setup"].map(
+  (n) => `${SENSO_NAMESPACE}senso-${n}`,
+);
 
 const AGENT_FLAGS: Record<string, string> = {
   claude: "--claude",
@@ -366,7 +368,7 @@ export function registerSkillsCommands(program: Command): void {
   skills
     .command("install [names...]")
     .description(
-      `Install Senso agent skills. With no names, or --all, installs the ten official skills as one set: ${OFFICIAL_SKILLS.map((s) => shortName(s.package)).join(", ")}. They reference each other, so install them together; a single name still works and warns. \`senso setup\` installs the set globally in one step.`,
+      `Install Senso agent skills. With no names, or --all, installs the eight official skills as one set: ${OFFICIAL_SKILLS.map((s) => shortName(s.package)).join(", ")}. They reference each other, so install them together; a single name still works and warns. \`senso setup\` installs the set globally in one step.`,
     )
     .option("--all", "Install every official Senso skill")
     .option(
@@ -383,7 +385,7 @@ export function registerSkillsCommands(program: Command): void {
           cmdOpts: { all?: boolean; agent?: string; global?: boolean },
         ) => {
           const everything = cmdOpts.all === true || names.length === 0;
-          // Short names like "quickstart" -> "senso-ai/senso-quickstart".
+          // Short names like "onboarding" -> "senso-ai/senso-onboarding".
           const skillPackages = everything ? [...SENSO_SKILLS] : names.map(toPackage);
 
           if (!everything) warnAboutPartialSet(skillPackages);
@@ -460,7 +462,7 @@ export function registerSkillsCommands(program: Command): void {
   skills
     .command("remove <name>")
     .description(
-      "Remove an installed Senso skill. Use the short name (e.g., quickstart, context-layer, publish).",
+      "Remove an installed Senso skill. Use the short name (e.g., onboarding, context-layer, publish).",
     )
     .option("--global", "Remove from global install")
     .action(
