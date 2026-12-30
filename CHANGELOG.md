@@ -9,6 +9,8 @@ mattered, and what you need to do differently.
 
 ## [Unreleased]
 
+## [0.19.0] — 2026-12-30
+
 ### Changed
 
 - **`senso setup` installs eight skills, not ten, and removes `quickstart`
@@ -1018,7 +1020,8 @@ get` showed the organization's locations and silently dropped its name, slug
 - First published release: authentication, search, content, ingestion,
   organization administration, and self-update.
 
-[Unreleased]: https://github.com/AI-Template-SDK/senso-user-cli/compare/v0.18.7...HEAD
+[Unreleased]: https://github.com/AI-Template-SDK/senso-user-cli/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/AI-Template-SDK/senso-user-cli/compare/v0.18.7...v0.19.0
 [0.18.7]: https://github.com/AI-Template-SDK/senso-user-cli/compare/v0.18.6...v0.18.7
 [0.18.6]: https://github.com/AI-Template-SDK/senso-user-cli/compare/v0.18.5...v0.18.6
 [0.18.5]: https://github.com/AI-Template-SDK/senso-user-cli/compare/v0.18.4...v0.18.5
